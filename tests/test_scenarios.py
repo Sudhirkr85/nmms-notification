@@ -561,6 +561,83 @@ with patch("main.analyze_notice_with_groq_pipeline") as mock_ai_nuh, \
     assert mock_send_nuh.call_count == 0
     print("-> PASS: Single-district clickbait news ('पाने का मौका', 'नूंह') strictly REJECTED as junk before AI call!\n")
 
+# ----------------- Scenario (o): Bihar Single-Source Fresh News Accepted with Disclaimer ----------------- #
+print("--- SCENARIO (o): Bihar Single-Source Fresh News Accepted Even Without 2nd Publisher ---")
+_memory_store.clear()
+bihar_single_news = {
+    "state": "Bihar",
+    "title": "Bihar NMMS 2026-27: Online Application Date Extended",
+    "update_type": "EXTENSION",
+    "apply_link": "",
+    "source_url": "https://news.google.com/rss/articles/CBMiBIHAR1",
+    "publisher_url": "https://www.localbiharnews.in/bihar-nmms-extended",
+    "publisher_domain": "www.localbiharnews.in",
+    "pub_date": fresh_pub_date.isoformat(),
+    "pub_date_obj": fresh_pub_date,
+    "pub_date_year": fresh_pub_date.year,
+    "content_context": f"SCERT Bihar has extended Bihar NMMS 2026-27 application deadline to {future_date_str}.",
+    "is_fallback": True,
+    "origin": "news"
+}
+mock_ai_bihar_single = {
+    "is_error": False,
+    "decision": "ACCEPT",
+    "event_type": "EXTENSION",
+    "state": "Bihar",
+    "dates": [{"label": "Extended Date", "value": future_date_str, "evidence_quote": future_date_str}],
+    "summary_hi": f"बिहार NMMS 2026-27 आवेदन की अंतिम तिथि {future_date_str} तक बढ़ाई गई है।",
+    "summary_en": f"Bihar NMMS 2026-27 application deadline extended to {future_date_str}.",
+    "confidence": "high",
+    "title_hi": "बिहार NMMS 2026: आवेदन तिथि बढ़ी",
+    "reason": "Fresh Bihar update"
+}
+with patch("main.analyze_notice_with_groq_pipeline", return_value=mock_ai_bihar_single), \
+     patch("main.send_telegram_message", return_value=701) as mock_send_o:
+    main.process_and_post_notice(bihar_single_news)
+    acc_o = main.process_corroborated_news_events()
+    assert acc_o == 1
+    assert mock_send_o.call_count == 1
+    assert "यह सूचना समाचार रिपोर्टों पर आधारित है" in mock_send_o.call_args[1]["text"]
+    print("-> PASS: Bihar single-source fresh news was accepted and posted with verification disclaimer!\n")
+
+# ----------------- Scenario (p): Prabhat Khabar Trusted Publisher Single Source Accepted (Jharkhand) ----------------- #
+print("--- SCENARIO (p): Prabhat Khabar Single Source Accepted for Jharkhand ---")
+_memory_store.clear()
+jh_prabhat_news = {
+    "state": "Jharkhand",
+    "title": "Jharkhand NMMS Scholarship 2026-27: ऑनलाइन आवेदन शुरू",
+    "update_type": "FORM_START",
+    "apply_link": "",
+    "source_url": "https://news.google.com/rss/articles/CBMiJH1",
+    "publisher_url": "https://www.prabhatkhabar.com/education/jharkhand-nmms-2026",
+    "publisher_domain": "www.prabhatkhabar.com",
+    "pub_date": fresh_pub_date.isoformat(),
+    "pub_date_obj": fresh_pub_date,
+    "pub_date_year": fresh_pub_date.year,
+    "content_context": f"JAC Jharkhand has started NMMS 2026-27 applications until {future_date_str}.",
+    "is_fallback": True,
+    "origin": "news"
+}
+mock_ai_jh = {
+    "is_error": False,
+    "decision": "ACCEPT",
+    "event_type": "FORM_START",
+    "state": "Jharkhand",
+    "dates": [{"label": "Last Date", "value": future_date_str, "evidence_quote": future_date_str}],
+    "summary_hi": f"झारखंड NMMS 2026-27 के लिए आवेदन {future_date_str} तक खुले हैं।",
+    "summary_en": f"Jharkhand NMMS 2026-27 applications open until {future_date_str}.",
+    "confidence": "high",
+    "title_hi": "झारखंड NMMS 2026: आवेदन शुरू",
+    "reason": "Trusted publisher Prabhat Khabar"
+}
+with patch("main.analyze_notice_with_groq_pipeline", return_value=mock_ai_jh), \
+     patch("main.send_telegram_message", return_value=702) as mock_send_p:
+    main.process_and_post_notice(jh_prabhat_news)
+    acc_p = main.process_corroborated_news_events()
+    assert acc_p == 1
+    assert mock_send_p.call_count == 1
+    print("-> PASS: Prabhat Khabar single source accepted and posted for Jharkhand!\n")
+
 print("=================================================================")
 print("ALL TEST SCENARIOS VERIFIED SUCCESSFULLY WITH 100% PASS RATE")
 print("=================================================================")

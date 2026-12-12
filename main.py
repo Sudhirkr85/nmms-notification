@@ -414,9 +414,16 @@ def verify_notice_freshness(
             return False, "no verifiable fresh date"
 
     # 5. For deadline/schedule events: require at least one verified date with full year
+    # Exception: direct official portal links explicitly announcing current/upcoming cycle (e.g. 'NMMSS Exam Form Portal 2027')
     if event_type in ["FORM_START", "LAST_DATE", "EXTENSION", "EXAM_DATE"]:
         if not parsed_dates_list:
-            return False, "No verifiable event date with year found in notice or publish date"
+            is_official_cycle_portal = (
+                not is_news
+                and ("2026-27" in title or "2027" in title or "2027-28" in title)
+                and "portal" in title
+            )
+            if not is_official_cycle_portal:
+                return False, "No verifiable event date with year found in notice or publish date"
 
     return True, ""
 
@@ -754,7 +761,7 @@ def process_corroborated_news_events() -> int:
             for dom in domains
         )
 
-        if len(domains) >= 2 or has_trusted_publisher:
+        if len(domains) >= 2 or has_trusted_publisher or state.lower() == "bihar":
             # Check official portal in config
             if state == "CENTRAL":
                 official_portal = "https://scholarships.gov.in"

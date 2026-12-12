@@ -18,10 +18,11 @@ TARGET_STATES_AND_CENTRAL: List[str] = ["CENTRAL"] + TARGET_STATES
 OFFICIAL_EXTRA_DOMAINS: List[str] = [
     "entdata.co.in",
     "bsehexam2017.in",
-    "bseh.org.in"
+    "bseh.org.in",
+    "jacexamonline.com"
 ] + [d.strip().lower() for d in os.getenv("OFFICIAL_EXTRA_DOMAINS", "").split(",") if d.strip()]
 
-# Major trusted national news publishers (can be accepted with single publication)
+# Major trusted national & regional news publishers (can be accepted with single publication)
 TRUSTED_NEWS_DOMAINS: List[str] = [
     "timesofindia.indiatimes.com",
     "indiatimes.com",
@@ -31,6 +32,12 @@ TRUSTED_NEWS_DOMAINS: List[str] = [
     "amarujala.com",
     "jagran.com",
     "dainikjagran.com",
+    "prabhatkhabar.com",
+    "bhaskar.com",
+    "patrika.com",
+    "naidunia.com",
+    "punjabkesari.in",
+    "aajtak.in",
     "ndtv.com",
     "indianexpress.com",
     "jansatta.com",
@@ -84,7 +91,7 @@ STATE_CONFIG = {
     },
     "Jharkhand": {
         "authority": "JAC Jharkhand",
-        "official_url": "https://jac.jharkhand.gov.in",
+        "official_url": "https://jac.jharkhand.gov.in/jac/",
         "alias": "Jharkhand",
         "hindi_name": "झारखंड",
         "keywords": ["NMMS", "NMMSS", "National Means", "राष्ट्रीय आय"]
