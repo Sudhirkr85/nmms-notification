@@ -368,7 +368,7 @@ def scrape_state_website(state: str, config: dict) -> List[Dict]:
     # Direct Portal Scraping
     portal_found = []
     try:
-        resp = requests.get(url, headers=HEADERS, timeout=15, verify=False)
+        resp = requests.get(url, headers=HEADERS, timeout=25, verify=False)
         diag["http_code"] = resp.status_code
         diag["size_kb"] = round(len(resp.content) / 1024, 1)
 

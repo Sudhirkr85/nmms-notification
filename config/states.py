@@ -63,7 +63,7 @@ STATE_CONFIG = {
     },
     "Rajasthan": {
         "authority": "Shala Darpan / SCERT Rajasthan",
-        "official_url": "https://rajshaladarpan.rajasthan.gov.in",
+        "official_url": "https://rajshaladarpan.rajasthan.gov.in/SD1/NMMS/circulars.aspx",
         "alias": "Rajasthan",
         "hindi_name": "राजस्थान",
         "keywords": ["NMMS", "NMMSS", "National Means", "राष्ट्रीय आय"]
