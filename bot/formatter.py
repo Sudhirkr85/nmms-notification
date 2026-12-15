@@ -141,8 +141,9 @@ def format_hindi_nmms_notification(
     link_text = "📄 आधिकारिक नोटिस (PDF) यहाँ देखें" if (pdf_url and pdf_url.startswith("http")) else "🌐 आधिकारिक वेबसाइट पर जाएँ"
 
     disclaimer_line = "⚠️ <i>यह सूचना समाचार रिपोर्टों पर आधारित है, कृपया आधिकारिक पोर्टल पर पुष्टि करें।</i>\n\n" if is_news_corroborated else ""
+    urgent_banner = "🚨🔥 <b>HIGH URGENT ALERT — बिहार NMMS अपडेट!</b> 🔥🚨\n\n" if (state or "").strip().lower() == "bihar" else ""
 
-    raw_message = f"""{meta['header']}
+    raw_message = f"""{urgent_banner}{meta['header']}
 
 📍 <b>राज्य (State):</b> <b><u>{state_hi}</u></b>
 📋 <b>विषय:</b> <b>{safe_title}</b>

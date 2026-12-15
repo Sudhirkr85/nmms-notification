@@ -701,7 +701,8 @@ def process_and_post_notice(notice: dict) -> int:
     msg_id = send_telegram_message(
         text=msg_text,
         apply_url=official_link,
-        pdf_url=pdf_url
+        pdf_url=pdf_url,
+        urgent=(state.strip().lower() == "bihar")
     )
 
     if msg_id:
@@ -810,7 +811,8 @@ def process_corroborated_news_events() -> int:
                 msg_id = send_telegram_message(
                     text=msg_text,
                     apply_url=official_portal,
-                    pdf_url=""
+                    pdf_url="",
+                    urgent=(state.strip().lower() == "bihar")
                 )
 
                 if msg_id:

@@ -344,50 +344,39 @@ def scrape_state_news_rss(state: str, config: dict) -> List[Dict]:
 
     return notifications
 
-def scrape_state_website(state: str, config: dict) -> List[Dict]:
-    """
-    Scrapes official state education portal for Class 8 NMMS notices.
-    Captures complete diagnostics for coverage reporting when 0 items returned.
-    """
-    notifications = []
-    seen_hashes = set()
-    url = config.get("official_url", "")
+def _scrape_single_portal_url(
+    state: str,
+    config: dict,
+    url: str,
+    seen_hashes: set,
+    diag: dict,
+    is_primary: bool = True,
+) -> List[Dict]:
+    """Scrapes one official portal URL (with Playwright fallback if needed) and returns extracted notices."""
+    portal_found: List[Dict] = []
     keywords = config.get("keywords", ["NMMS"])
 
-    diag = {
-        "status": "UNKNOWN",
-        "http_code": 0,
-        "size_kb": 0.0,
-        "total_links": 0,
-        "nmms_links": 0,
-        "is_blocked": False,
-        "is_js_rendered": False,
-        "summary": ""
-    }
-
-    # Direct Portal Scraping
-    portal_found = []
     try:
         resp = requests.get(url, headers=HEADERS, timeout=25, verify=False)
-        diag["http_code"] = resp.status_code
-        diag["size_kb"] = round(len(resp.content) / 1024, 1)
+        if is_primary:
+            diag["http_code"] = resp.status_code
+            diag["size_kb"] = round(len(resp.content) / 1024, 1)
 
         if resp.status_code == 200:
-            PORTAL_STATUS_MAP[state] = "OK"
-            diag["status"] = "OK"
+            if is_primary:
+                PORTAL_STATUS_MAP[state] = "OK"
+                diag["status"] = "OK"
             text_lower = resp.text.lower()
 
-            # Check if blocked or challenged
-            if any(k in text_lower for k in ["access denied", "cloudflare", "attention required", "security check", "captcha", "forbidden"]):
+            if is_primary and any(k in text_lower for k in ["access denied", "cloudflare", "attention required", "security check", "captcha", "forbidden"]):
                 diag["is_blocked"] = True
 
             soup = BeautifulSoup(resp.text, "html.parser")
             all_a_tags = soup.find_all("a")
-            diag["total_links"] = len(all_a_tags)
-
-            # Check if JavaScript SPA rendered (empty initial HTML shell)
-            if (len(resp.text) < 2000 and any(spa in text_lower for spa in ["<div id=\"root\"", "<div id=\"app\"", "<app-root"])) or (diag["total_links"] == 0 and "<script" in text_lower):
-                diag["is_js_rendered"] = True
+            if is_primary:
+                diag["total_links"] = len(all_a_tags)
+                if (len(resp.text) < 2000 and any(spa in text_lower for spa in ["<div id=\"root\"", "<div id=\"app\"", "<app-root"])) or (diag["total_links"] == 0 and "<script" in text_lower):
+                    diag["is_js_rendered"] = True
 
             for a_tag in all_a_tags:
                 raw_text = a_tag.get_text(strip=True)
@@ -453,30 +442,31 @@ def scrape_state_website(state: str, config: dict) -> List[Dict]:
                 })
                 if len(portal_found) >= 2:
                     break
-        else:
+        elif is_primary:
             PORTAL_STATUS_MAP[state] = f"HTTP {resp.status_code}"
             diag["status"] = f"HTTP {resp.status_code}"
             if resp.status_code in (401, 403):
                 diag["is_blocked"] = True
     except Exception as e:
         err_msg = str(e)
-        if "SSLError" in err_msg:
-            PORTAL_STATUS_MAP[state] = "ERROR: SSL"
-            diag["status"] = "ERROR: SSL"
-        elif "NameResolutionError" in err_msg or "Failed to resolve" in err_msg:
-            PORTAL_STATUS_MAP[state] = "ERROR: DNS"
-            diag["status"] = "ERROR: DNS"
-        elif "Timeout" in err_msg or "timed out" in err_msg:
-            PORTAL_STATUS_MAP[state] = "ERROR: Timeout"
-            diag["status"] = "ERROR: Timeout"
-        else:
-            PORTAL_STATUS_MAP[state] = f"ERROR: {type(e).__name__}"
-            diag["status"] = f"ERROR: {type(e).__name__}"
-        diag["summary"] = err_msg[:70]
+        if is_primary:
+            if "SSLError" in err_msg:
+                PORTAL_STATUS_MAP[state] = "ERROR: SSL"
+                diag["status"] = "ERROR: SSL"
+            elif "NameResolutionError" in err_msg or "Failed to resolve" in err_msg:
+                PORTAL_STATUS_MAP[state] = "ERROR: DNS"
+                diag["status"] = "ERROR: DNS"
+            elif "Timeout" in err_msg or "timed out" in err_msg:
+                PORTAL_STATUS_MAP[state] = "ERROR: Timeout"
+                diag["status"] = "ERROR: Timeout"
+            else:
+                PORTAL_STATUS_MAP[state] = f"ERROR: {type(e).__name__}"
+                diag["status"] = f"ERROR: {type(e).__name__}"
+            diag["summary"] = err_msg[:70]
         logger.warning(f"Direct portal scrape error for {state} ({url}): {e}")
 
     # Playwright fallback for JS-rendered / Cloudflare-protected / blocked portals
-    if not portal_found and (diag["is_js_rendered"] or diag["is_blocked"] or "entdata.co.in" in url or diag["total_links"] == 0 or diag["status"].startswith("ERROR")):
+    if is_primary and not portal_found and (diag["is_js_rendered"] or diag["is_blocked"] or "entdata.co.in" in url or diag["total_links"] == 0 or diag["status"].startswith("ERROR")):
         logger.info(f"Attempting Playwright stealth rendering for {state} ({url})...")
         pw_html, pw_title, pw_links = fetch_rendered_html_with_playwright(url, wait_seconds=6)
         if pw_links:
@@ -530,6 +520,42 @@ def scrape_state_website(state: str, config: dict) -> List[Dict]:
                 if len(portal_found) >= 2:
                     break
 
+    return portal_found
+
+
+def scrape_state_website(state: str, config: dict) -> List[Dict]:
+    """
+    Scrapes official state education portal (and any extra_urls) for Class 8 NMMS notices.
+    Captures complete diagnostics for coverage reporting when 0 items returned.
+    """
+    notifications = []
+    seen_hashes = set()
+    url = config.get("official_url", "")
+    urls_to_scrape = [url] + [u for u in config.get("extra_urls", []) if u and u != url]
+
+    diag = {
+        "status": "UNKNOWN",
+        "http_code": 0,
+        "size_kb": 0.0,
+        "total_links": 0,
+        "nmms_links": 0,
+        "is_blocked": False,
+        "is_js_rendered": False,
+        "summary": ""
+    }
+
+    portal_found: List[Dict] = []
+    for idx, target_url in enumerate(urls_to_scrape):
+        found = _scrape_single_portal_url(
+            state=state,
+            config=config,
+            url=target_url,
+            seen_hashes=seen_hashes,
+            diag=diag,
+            is_primary=(idx == 0),
+        )
+        portal_found.extend(found)
+
     # Set diagnostic summary if 0 items found
     if not portal_found:
         if diag["status"].startswith("ERROR"):
@@ -552,8 +578,8 @@ def scrape_state_website(state: str, config: dict) -> List[Dict]:
     PORTAL_DIAGNOSTICS[state] = diag
     notifications.extend(portal_found)
 
-    # If direct portal scraping found nothing, fallback to verified Google News RSS
-    if not notifications:
+    # Fallback to Google News RSS if portal found nothing, OR always-on backup for priority states (e.g. Bihar)
+    if not notifications or config.get("always_scrape_news"):
         news_notices = scrape_state_news_rss(state, config)
         notifications.extend(news_notices)
 

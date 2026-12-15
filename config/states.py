@@ -50,6 +50,11 @@ STATE_CONFIG = {
     "Bihar": {
         "authority": "SCERT Bihar",
         "official_url": "https://scert.bihar.gov.in",
+        "extra_urls": [
+            "https://scert.bihar.gov.in/examination-result/nmmss",
+            "https://scert.bihar.gov.in/notifications"
+        ],
+        "always_scrape_news": True,
         "alias": "Bihar",
         "hindi_name": "बिहार",
         "keywords": ["NMMS", "NMMSS", "National Means", "राष्ट्रीय आय", "मेधा छात्रवृत्ति"]

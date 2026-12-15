@@ -29,11 +29,12 @@ def _get_credentials():
     chat_id = os.getenv("CHAT_ID") or os.getenv("TELEGRAM_CHANNEL_ID")
     return (token or "").strip(), (chat_id or "").strip()
 
-def send_telegram_message(text: str, apply_url: str = None, pdf_url: str = None, btn_text: str = None) -> int:
+def send_telegram_message(text: str, apply_url: str = None, pdf_url: str = None, btn_text: str = None, urgent: bool = False) -> int:
     """
     Sends HTML message to Telegram channel.
     Trims to 4000 chars, handles 429 retry_after.
     In DRY_RUN=1 mode, skips actual network call and returns simulated ID.
+    When urgent=True, sends an immediate follow-up wake-up ping with sound enabled.
     Returns message_id on success, 0 on failure.
     """
     token, chat_id = _get_credentials()
@@ -55,7 +56,8 @@ def send_telegram_message(text: str, apply_url: str = None, pdf_url: str = None,
         "chat_id": chat_id,
         "text": clean_text,
         "parse_mode": "HTML",
-        "disable_web_page_preview": False
+        "disable_web_page_preview": False,
+        "disable_notification": False
     }
 
     buttons = []
@@ -81,6 +83,17 @@ def send_telegram_message(text: str, apply_url: str = None, pdf_url: str = None,
             if data.get("ok"):
                 msg_id = data.get("result", {}).get("message_id", 1)
                 logger.info(f"Successfully posted to Telegram. Message ID: {msg_id}")
+                if urgent:
+                    try:
+                        ping_payload = {
+                            "chat_id": chat_id,
+                            "text": "🚨🔔 <b>URGENT BIHAR NMMS ALERT!</b> 🔔🚨\nऊपर दिया गया बिहार NMMS का नया नोटिस तुरंत देखें! 👆",
+                            "parse_mode": "HTML",
+                            "disable_notification": False
+                        }
+                        requests.post(api_url, data=ping_payload, timeout=10)
+                    except Exception as pe:
+                        logger.warning(f"Urgent follow-up ping failed: {pe}")
                 return msg_id
 
             if data.get("error_code") == 429:
