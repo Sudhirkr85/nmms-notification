@@ -208,11 +208,15 @@ def is_outdated_archive(title: str, url: str = "") -> bool:
     return any(f"nmms {ps}" in combined or f"nmmss {ps}" in combined for ps in past_sessions)
 
 def is_bare_scheme_name(title: str) -> bool:
-    t = re.sub(r"[^\w\s]", "", title).strip().lower()
+    t = re.sub(r"[^\w\s]", " ", title).strip().lower()
+    t = re.sub(r"\s+", " ", t)
     bare_patterns = [
         r"^nmms$", r"^nmmss$", r"^nmmse$",
         r"^nmms\s*\d{4}[-\s]?\d{2,4}$",
-        r"^nmmss\s*\d{4}[-\s]?\d{2,4}$"
+        r"^nmmss\s*\d{4}[-\s]?\d{2,4}$",
+        r"^national means cum merit scholarship$",
+        r"^nmms\s+(?:exam|scholarship|result|examsntse)$",
+        r"^nmmss\s+(?:exam|scholarship|result)$",
     ]
     return any(re.match(p, t) for p in bare_patterns)
 
@@ -395,12 +399,16 @@ def _scrape_single_portal_url(
                 raw_onclick = a_tag.get("onclick", "").strip()
                 if not raw_href and not raw_onclick:
                     continue
+                if raw_href.lower().startswith(("javascript:", "#", "mailto:", "tel:")) and not raw_onclick:
+                    continue
 
                 if not any(k.lower() in text.lower() for k in keywords):
                     continue
 
                 diag["nmms_links"] += 1
                 resolved_url = clean_and_normalize_url(url, raw_href, raw_onclick)
+                if not resolved_url or resolved_url.lower().startswith("javascript:"):
+                    continue
                 url_lower = resolved_url.lower()
 
                 doc_extensions = (".pdf", ".jpg", ".jpeg", ".png")
@@ -481,10 +489,14 @@ def _scrape_single_portal_url(
                 raw_href = item.get("href", "").strip()
                 if not text or not raw_href:
                     continue
+                if raw_href.lower().startswith(("javascript:", "#", "mailto:", "tel:")):
+                    continue
                 if not any(k.lower() in text.lower() for k in keywords):
                     continue
                 diag["nmms_links"] += 1
                 resolved_url = clean_and_normalize_url(url, raw_href)
+                if not resolved_url or resolved_url.lower().startswith("javascript:"):
+                    continue
                 url_lower = resolved_url.lower()
                 doc_extensions = (".pdf", ".jpg", ".jpeg", ".png")
                 is_doc = any(url_lower.endswith(ext) for ext in doc_extensions)

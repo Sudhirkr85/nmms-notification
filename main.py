@@ -404,10 +404,11 @@ def verify_notice_freshness(
         if not has_future_cycle_date:
             return False, f"Outdated academic cycle / past session ({old_cycle_match.group(1)}) detected without future 2026-27 date"
 
-    # 4. For ANSWER_KEY, RESULT, ADMIT_CARD: require verifiable date within last 14 days or future
+    # 4. For ANSWER_KEY, RESULT, ADMIT_CARD: require verifiable date within last 14 days or future.
+    # Only trust pub_date_obj for news items (portal items set pub_date_obj = scrape date, not notice date).
     if event_type in ["ANSWER_KEY", "RESULT", "ADMIT_CARD"]:
         verifiable_dates = list(parsed_dates_list)
-        if notice.get("pub_date_obj"):
+        if is_news and notice.get("pub_date_obj"):
             verifiable_dates.append(notice["pub_date_obj"])
         fresh_date_found = any(0 <= (today - dt).days <= 14 or dt >= today for dt in verifiable_dates)
         if not fresh_date_found:
