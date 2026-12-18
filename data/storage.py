@@ -262,15 +262,21 @@ def compute_content_hash(state: str, title: str, url: str) -> str:
     raw = f"{norm_state}::{norm_title}::{norm_url}"
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
-def compute_event_key(state: str, event_type: str, normalized_date: str) -> str:
+def compute_event_key(state: str, event_type: str, normalized_date: str, title: str = "") -> str:
     """
     key = sha256(state + event_type + normalized event_date/last_date).
     For CENTRAL events, always uses 'CENTRAL' so national notices are never repeated.
+    When normalized_date is empty, includes a short normalized title slug so undated
+    notices (e.g. RESULT/ANSWER_KEY) for the same state do not collide.
     """
     s = "CENTRAL" if (state or "").strip().upper() == "CENTRAL" else (state or "").strip().lower()
     e = (event_type or "").strip().upper()
     d = (normalized_date or "").strip()
-    raw = f"{s}::{e}::{d}"
+    if d:
+        raw = f"{s}::{e}::{d}"
+    else:
+        slug = re.sub(r"[^\w]", "", (title or "").lower()).replace("_", "")[:50]
+        raw = f"{s}::{e}::undated::{slug}"
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
 # ----------------- MongoDB Interface Implementation ----------------- #
@@ -461,20 +467,39 @@ def mark_posted(key: str, content_hash: str, telegram_message_id: int):
 
     if col is not None:
         try:
-            filter_q = {"$or": []}
+            matched = 0
             if content_hash:
-                filter_q["$or"].append({"content_hash": content_hash})
-            if key:
-                filter_q["$or"].append({"key": key})
-
-            if filter_q["$or"]:
-                col.update_one(
-                    filter_q,
+                res = col.update_one(
+                    {"content_hash": content_hash},
                     {"$set": {
                         "status": "POSTED",
                         "telegram_message_id": telegram_message_id,
                         "posted_at": now_utc
                     }}
+                )
+                matched = res.matched_count
+            if matched == 0 and key:
+                res = col.update_one(
+                    {"key": key},
+                    {"$set": {
+                        "status": "POSTED",
+                        "telegram_message_id": telegram_message_id,
+                        "posted_at": now_utc
+                    }}
+                )
+                matched = res.matched_count
+            if content_hash:
+                # Ensure secondary corroborated content_hashes are also recorded as POSTED
+                col.update_one(
+                    {"content_hash": content_hash},
+                    {"$setOnInsert": {
+                        "content_hash": content_hash,
+                        "status": "POSTED",
+                        "telegram_message_id": telegram_message_id,
+                        "posted_at": now_utc,
+                        "created_at": now_utc,
+                    }},
+                    upsert=True
                 )
         except Exception as e:
             logger.error(f"[STORAGE_ERROR] Failed to mark POSTED in MongoDB: {e}")
@@ -485,6 +510,14 @@ def mark_posted(key: str, content_hash: str, telegram_message_id: int):
                 _memory_store[k]["status"] = "POSTED"
                 _memory_store[k]["telegram_message_id"] = telegram_message_id
                 _memory_store[k]["posted_at"] = now_utc
+        if content_hash and content_hash not in _memory_store:
+            _memory_store[content_hash] = {
+                "content_hash": content_hash,
+                "status": "POSTED",
+                "telegram_message_id": telegram_message_id,
+                "posted_at": now_utc,
+                "created_at": now_utc,
+            }
 
 def mark_failed(key: str, content_hash: str, error_msg: str = ""):
     """Marks notice as FAILED. In DRY_RUN mode, skips DB write."""

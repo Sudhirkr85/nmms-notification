@@ -41,6 +41,7 @@ JUNK_KEYWORDS = [
     "attendance sheet", "attn sheet", "attn. sheet", "seat matrix", "centre list",
     "center list", "room allotment", "duty list", "seating plan", "allotment list",
     "tender", "quotation", "auction", "procurement", "bid", "e-tender", "rfp",
+    "quiz", "syllabus", "mock test", "mock_test",
     "meeting", "minutes of meeting", "proceeding", "samiksha", "baithak",
     "transfer", "deputation", "staff", "clerk", "voucher",
     # Single-district local news items that are not statewide announcements
@@ -183,29 +184,25 @@ def is_official_domain(url: str, text: str = "") -> bool:
 
 def is_junk_notice(title: str, url: str = "") -> bool:
     combined = f"{title} {url}".lower()
-    actionable_whitelist = [
-        "answer key", "answerkey", "ans key", "uttar kunji", "uttar mala", "उत्तर कुंजी", "उत्तरमाला",
-        "objection", "आपत्ति",
-        "admit card", "admitcard", "hall ticket", "pravesh patra", "प्रवेश पत्र",
-        "result", "merit list", "selected list", "selection list", "parinam", "परिणाम", "cutoff",
-        "extend", "extended", "extension", "last date", "deadline", "date badha",
-        "apply", "registration", "online form", "aavedan", "आवेदन",
-        "exam date", "schedule", "pariksha tithi"
-    ]
-    if any(k in combined for k in actionable_whitelist):
-        return False
-    return any(k in combined for k in JUNK_KEYWORDS)
+    # Check hard-junk keywords before any actionable whitelist words (e.g. DEO/quiz/syllabus with "exam"/"result")
+    if re.search(r"\bdeos?\b", combined):
+        return True
+    if any(k in combined for k in JUNK_KEYWORDS):
+        return True
+    return False
 
 def is_outdated_archive(title: str, url: str = "") -> bool:
     combined = f"{title} {url}".lower()
-    cur_year = datetime.now().year
-    past_sessions = [
-        f"{cur_year-4}-{str(cur_year-3)[-2:]}",
-        f"{cur_year-3}-{str(cur_year-2)[-2:]}",
-        f"{cur_year-2}-{str(cur_year-1)[-2:]}",
-        str(cur_year-4), str(cur_year-3), str(cur_year-2)
-    ]
-    return any(f"nmms {ps}" in combined or f"nmmss {ps}" in combined for ps in past_sessions)
+    today = get_ist_today()
+    cur_year = today.year
+    # Keep if a current or future cycle year (cur_year or cur_year+1) is present (excluding trailing year of cur_year-1-cur_year)
+    if re.search(rf"(?<![\d-])(?:{cur_year}|{cur_year + 1})(?!\d)", combined):
+        return False
+    max_past_year = cur_year - 1 if today.month >= 4 else cur_year - 2
+    for y in range(2018, max_past_year + 1):
+        if re.search(rf"(?<!\d){y}(?!\d)", combined):
+            return True
+    return False
 
 def is_bare_scheme_name(title: str) -> bool:
     t = re.sub(r"[^\w\s]", " ", title).strip().lower()
@@ -348,6 +345,62 @@ def scrape_state_news_rss(state: str, config: dict) -> List[Dict]:
 
     return notifications
 
+def _build_portal_notice(
+    state: str,
+    config: dict,
+    url: str,
+    text: str,
+    raw_href: str,
+    raw_onclick: str,
+    keywords: List[str],
+    seen_hashes: set,
+    diag: dict,
+) -> Dict | None:
+    """Filters one scraped portal anchor and returns a candidate notice dict, or None."""
+    if not any(k.lower() in text.lower() for k in keywords):
+        return None
+
+    diag["nmms_links"] += 1
+    resolved_url = clean_and_normalize_url(url, raw_href, raw_onclick)
+    if not resolved_url or resolved_url.lower().startswith("javascript:"):
+        return None
+
+    url_lower = resolved_url.lower()
+    is_doc = any(url_lower.endswith(ext) for ext in (".pdf", ".jpg", ".jpeg", ".png"))
+
+    if is_junk_notice(text, resolved_url) or is_outdated_archive(text, resolved_url):
+        return None
+    if not is_doc and is_bare_scheme_name(text):
+        return None
+
+    chash = compute_content_hash(state, text, resolved_url)
+    if chash in seen_hashes or is_content_hash_seen(chash):
+        return None
+    seen_hashes.add(chash)
+
+    return {
+        "content_hash": chash,
+        "state": state,
+        "authority": config.get("authority", "State Education Board"),
+        "title": text,
+        "update_type": "Official Circular",
+        "apply_link": url,
+        "pdf_link": resolved_url if is_doc else "",
+        "source_url": resolved_url,
+        "publisher_url": resolved_url,
+        "publisher_domain": urlsplit(url).netloc.lower().split(":")[0].strip(),
+        "pub_date": "",
+        "pub_date_obj": None,
+        "pub_date_year": None,
+        "apply_start": "",
+        "last_date": "अंतिम तिथि: आधिकारिक सूचना देखें",
+        "exam_date": "",
+        "content_context": "",
+        "is_fallback": False,
+        "origin": "portal"
+    }
+
+
 def _scrape_single_portal_url(
     state: str,
     config: dict,
@@ -359,6 +412,12 @@ def _scrape_single_portal_url(
     """Scrapes one official portal URL (with Playwright fallback if needed) and returns extracted notices."""
     portal_found: List[Dict] = []
     keywords = config.get("keywords", ["NMMS"])
+    max_raw_candidates = 10
+
+    url_total_links = 0
+    url_is_js_rendered = False
+    url_is_blocked = False
+    url_failed = False
 
     try:
         resp = requests.get(url, headers=HEADERS, timeout=25, verify=False)
@@ -372,14 +431,20 @@ def _scrape_single_portal_url(
                 diag["status"] = "OK"
             text_lower = resp.text.lower()
 
-            if is_primary and any(k in text_lower for k in ["access denied", "cloudflare", "attention required", "security check", "captcha", "forbidden"]):
-                diag["is_blocked"] = True
+            if any(k in text_lower for k in ["access denied", "cloudflare", "attention required", "security check", "captcha", "forbidden"]):
+                url_is_blocked = True
+                if is_primary:
+                    diag["is_blocked"] = True
 
             soup = BeautifulSoup(resp.text, "html.parser")
             all_a_tags = soup.find_all("a")
+            url_total_links = len(all_a_tags)
+            if (len(resp.text) < 2000 and any(spa in text_lower for spa in ["<div id=\"root\"", "<div id=\"app\"", "<app-root"])) or (url_total_links == 0 and "<script" in text_lower):
+                url_is_js_rendered = True
+
             if is_primary:
-                diag["total_links"] = len(all_a_tags)
-                if (len(resp.text) < 2000 and any(spa in text_lower for spa in ["<div id=\"root\"", "<div id=\"app\"", "<app-root"])) or (diag["total_links"] == 0 and "<script" in text_lower):
+                diag["total_links"] = url_total_links
+                if url_is_js_rendered:
                     diag["is_js_rendered"] = True
 
             for a_tag in all_a_tags:
@@ -402,60 +467,32 @@ def _scrape_single_portal_url(
                 if raw_href.lower().startswith(("javascript:", "#", "mailto:", "tel:")) and not raw_onclick:
                     continue
 
-                if not any(k.lower() in text.lower() for k in keywords):
-                    continue
-
-                diag["nmms_links"] += 1
-                resolved_url = clean_and_normalize_url(url, raw_href, raw_onclick)
-                if not resolved_url or resolved_url.lower().startswith("javascript:"):
-                    continue
-                url_lower = resolved_url.lower()
-
-                doc_extensions = (".pdf", ".jpg", ".jpeg", ".png")
-                is_doc = any(url_lower.endswith(ext) for ext in doc_extensions)
-
-                if is_junk_notice(text, resolved_url):
-                    continue
-                if is_outdated_archive(text, resolved_url):
-                    continue
-                if not is_doc and is_bare_scheme_name(text):
-                    continue
-
-                chash = compute_content_hash(state, text, resolved_url)
-                if chash in seen_hashes or is_content_hash_seen(chash):
-                    continue
-                seen_hashes.add(chash)
-
-                today = get_ist_today()
-                portal_found.append({
-                    "content_hash": chash,
-                    "state": state,
-                    "authority": config.get("authority", "State Education Board"),
-                    "title": text,
-                    "update_type": "Official Circular",
-                    "apply_link": url,
-                    "pdf_link": resolved_url if is_doc else "",
-                    "source_url": resolved_url,
-                    "publisher_url": resolved_url,
-                    "publisher_domain": urlsplit(url).netloc.lower().split(":")[0].strip(),
-                    "pub_date": today.isoformat(),
-                    "pub_date_obj": today,
-                    "pub_date_year": today.year,
-                    "apply_start": "",
-                    "last_date": "अंतिम तिथि: आधिकारिक सूचना देखें",
-                    "exam_date": "",
-                    "content_context": f"{text}. Official notice on {config.get('authority', 'State Board')} ({url})".strip(),
-                    "is_fallback": False,
-                    "origin": "portal"
-                })
-                if len(portal_found) >= 2:
-                    break
-        elif is_primary:
-            PORTAL_STATUS_MAP[state] = f"HTTP {resp.status_code}"
-            diag["status"] = f"HTTP {resp.status_code}"
+                notice = _build_portal_notice(
+                    state=state,
+                    config=config,
+                    url=url,
+                    text=text,
+                    raw_href=raw_href,
+                    raw_onclick=raw_onclick,
+                    keywords=keywords,
+                    seen_hashes=seen_hashes,
+                    diag=diag,
+                )
+                if notice:
+                    portal_found.append(notice)
+                    if len(portal_found) >= max_raw_candidates:
+                        break
+        else:
+            url_failed = True
             if resp.status_code in (401, 403):
-                diag["is_blocked"] = True
+                url_is_blocked = True
+            if is_primary:
+                PORTAL_STATUS_MAP[state] = f"HTTP {resp.status_code}"
+                diag["status"] = f"HTTP {resp.status_code}"
+                if url_is_blocked:
+                    diag["is_blocked"] = True
     except Exception as e:
+        url_failed = True
         err_msg = str(e)
         if is_primary:
             if "SSLError" in err_msg:
@@ -473,17 +510,17 @@ def _scrape_single_portal_url(
             diag["summary"] = err_msg[:70]
         logger.warning(f"Direct portal scrape error for {state} ({url}): {e}")
 
-    # Playwright fallback for JS-rendered / Cloudflare-protected / blocked portals
-    if is_primary and not portal_found and (diag["is_js_rendered"] or diag["is_blocked"] or "entdata.co.in" in url or diag["total_links"] == 0 or diag["status"].startswith("ERROR")):
+    # Playwright fallback for JS-rendered / Cloudflare-protected / blocked / failed portals (primary and extra_urls)
+    if not portal_found and (url_is_js_rendered or url_is_blocked or "entdata.co.in" in url or url_total_links < 5 or url_failed):
         logger.info(f"Attempting Playwright stealth rendering for {state} ({url})...")
-        pw_html, pw_title, pw_links = fetch_rendered_html_with_playwright(url, wait_seconds=6)
+        _pw_html, _pw_title, pw_links = fetch_rendered_html_with_playwright(url, wait_seconds=6)
         if pw_links:
-            diag["is_js_rendered"] = False
-            diag["is_blocked"] = False
-            diag["status"] = "OK"
-            diag["total_links"] = len(pw_links)
-            PORTAL_STATUS_MAP[state] = "OK"
-            today = get_ist_today()
+            if is_primary:
+                diag["is_js_rendered"] = False
+                diag["is_blocked"] = False
+                diag["status"] = "OK"
+                diag["total_links"] = len(pw_links)
+                PORTAL_STATUS_MAP[state] = "OK"
             for item in pw_links:
                 text = item.get("text", "").strip()
                 raw_href = item.get("href", "").strip()
@@ -491,46 +528,21 @@ def _scrape_single_portal_url(
                     continue
                 if raw_href.lower().startswith(("javascript:", "#", "mailto:", "tel:")):
                     continue
-                if not any(k.lower() in text.lower() for k in keywords):
-                    continue
-                diag["nmms_links"] += 1
-                resolved_url = clean_and_normalize_url(url, raw_href)
-                if not resolved_url or resolved_url.lower().startswith("javascript:"):
-                    continue
-                url_lower = resolved_url.lower()
-                doc_extensions = (".pdf", ".jpg", ".jpeg", ".png")
-                is_doc = any(url_lower.endswith(ext) for ext in doc_extensions)
-                if is_junk_notice(text, resolved_url) or is_outdated_archive(text, resolved_url):
-                    continue
-                if not is_doc and is_bare_scheme_name(text):
-                    continue
-                chash = compute_content_hash(state, text, resolved_url)
-                if chash in seen_hashes or is_content_hash_seen(chash):
-                    continue
-                seen_hashes.add(chash)
-                portal_found.append({
-                    "content_hash": chash,
-                    "state": state,
-                    "authority": config.get("authority", "State Education Board"),
-                    "title": text,
-                    "update_type": "Official Circular",
-                    "apply_link": url,
-                    "pdf_link": resolved_url if is_doc else "",
-                    "source_url": resolved_url,
-                    "publisher_url": resolved_url,
-                    "publisher_domain": urlsplit(url).netloc.lower().split(":")[0].strip(),
-                    "pub_date": today.isoformat(),
-                    "pub_date_obj": today,
-                    "pub_date_year": today.year,
-                    "apply_start": "",
-                    "last_date": "अंतिम तिथि: आधिकारिक सूचना देखें",
-                    "exam_date": "",
-                    "content_context": f"{text}. Official notice on {config.get('authority', 'State Board')} ({url}) {pw_title}".strip(),
-                    "is_fallback": False,
-                    "origin": "portal"
-                })
-                if len(portal_found) >= 2:
-                    break
+                notice = _build_portal_notice(
+                    state=state,
+                    config=config,
+                    url=url,
+                    text=text,
+                    raw_href=raw_href,
+                    raw_onclick="",
+                    keywords=keywords,
+                    seen_hashes=seen_hashes,
+                    diag=diag,
+                )
+                if notice:
+                    portal_found.append(notice)
+                    if len(portal_found) >= max_raw_candidates:
+                        break
 
     return portal_found
 

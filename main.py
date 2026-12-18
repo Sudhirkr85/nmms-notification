@@ -250,16 +250,26 @@ def is_central_event(state: str, title: str, text: str, url: str, ai_result: dic
     if state.upper() == "CENTRAL":
         return True
 
+    # If the notice mentions a state examination board / local authority, do NOT make it central
+    local_board_markers = ["bseh", "scert", "rskmp", "entdata", "shala darpan", "jac", "edudel", "pariksha niyamak"]
+    if any(m in combined for m in local_board_markers):
+        return False
+
+    # Check if the title is specifically for a state's own examination/admit card/result
+    # or local district/city level exam (e.g. 'Haryana NMMS Admit Card', 'नूंह में 29 नवंबर को होगी NMMS परीक्षा')
+    # vs an all-India portal / national application deadline extension.
+    state_exam_words = [
+        "admit card", "प्रवेश पत्र", "answer key", "उत्तर कुंजी", "कटऑफ", "cut off",
+        "नूंह", "nuh", "परीक्षा होगी", "exam date", "परीक्षा तिथि", "सेंटर", "center", "centre"
+    ]
+    if any(w in title_lower for w in state_exam_words):
+        return False
+
     # If AI explicitly tagged it as central/nsp
     if ai_result:
         ai_state = (ai_result.get("state") or "").lower()
         if "central" in ai_state or "nsp" in ai_state:
             return True
-
-    # If the notice mentions a state examination board / local authority, do NOT make it central
-    local_board_markers = ["bseh", "scert", "rskmp", "entdata", "shala darpan", "jac", "edudel", "pariksha niyamak"]
-    if any(m in combined for m in local_board_markers):
-        return False
 
     # Central NSP portal or Education Ministry national announcements
     has_central_authority = (
@@ -271,15 +281,6 @@ def is_central_event(state: str, title: str, text: str, url: str, ai_result: dic
     )
 
     if has_central_authority:
-        # Check if the title or text is specifically for a state's own examination/admit card/result
-        # or local district/city level exam (e.g. 'Haryana NMMS Admit Card', 'नूंह में 29 नवंबर को होगी NMMS परीक्षा')
-        # vs an all-India portal / national application deadline extension.
-        state_exam_words = [
-            "admit card", "प्रवेश पत्र", "answer key", "उत्तर कुंजी", "कटऑफ", "cut off",
-            "नूंह", "nuh", "परीक्षा होगी", "exam date", "परीक्षा तिथि", "सेंटर", "center", "centre"
-        ]
-        if any(w in title_lower for w in state_exam_words):
-            return False
         return True
 
     return False
@@ -396,21 +397,41 @@ def verify_notice_freshness(
             return False, f"Extracted event date ({dt.strftime('%d %B %Y')}) is before today (IST)"
 
     # 3. Reject notices whose session/year in title, URL or text is older than current cycle
-    old_cycle_match = re.search(r'\b(202[0-5]|2025-26|2024-25|2023-24|2022-23|2021-22)\b', combined_text)
+    curr_year = today.year
+    next_year = curr_year + 1
+    next_next_year = curr_year + 2
+    curr_cycle = f"{curr_year}-{str(next_year)[-2:]}"
+    next_cycle = f"{next_year}-{str(next_next_year)[-2:]}"
+    current_or_next_cycles = (str(curr_year), str(next_year), curr_cycle, next_cycle)
+
+    past_years = set()
+    for y in range(2015, curr_year):
+        past_years.add(str(y))
+        past_years.add(f"{y}-{str(y + 1)[-2:]}")
+    old_cycle_pattern = r'\b(' + '|'.join(re.escape(p) for p in sorted(past_years, key=len, reverse=True)) + r')\b'
+    old_cycle_match = re.search(old_cycle_pattern, combined_text)
     if old_cycle_match:
         has_future_cycle_date = any(
-            dt >= today and dt.year >= 2026 for dt in parsed_dates_list
-        ) and ("2026-27" in combined_text or "2026" in combined_text)
+            dt >= today and dt.year >= curr_year for dt in parsed_dates_list
+        ) and any(c in combined_text for c in current_or_next_cycles)
         if not has_future_cycle_date:
-            return False, f"Outdated academic cycle / past session ({old_cycle_match.group(1)}) detected without future 2026-27 date"
+            return False, f"Outdated academic cycle / past session ({old_cycle_match.group(1)}) detected without future {curr_cycle} date"
 
     # 4. For ANSWER_KEY, RESULT, ADMIT_CARD: require verifiable date within last 14 days or future.
     # Only trust pub_date_obj for news items (portal items set pub_date_obj = scrape date, not notice date).
+    # Exception: official portal (not is_news) undated releases with no past-cycle year AND
+    # current/next cycle year in title/url.
     if event_type in ["ANSWER_KEY", "RESULT", "ADMIT_CARD"]:
         verifiable_dates = list(parsed_dates_list)
         if is_news and notice.get("pub_date_obj"):
             verifiable_dates.append(notice["pub_date_obj"])
         fresh_date_found = any(0 <= (today - dt).days <= 14 or dt >= today for dt in verifiable_dates)
+        if not fresh_date_found and not is_news and not parsed_dates_list and not old_cycle_match:
+            if is_strictly_official_domain(url):
+                title_url = f"{title} {url}"
+                has_cycle_year = any(c in title_url for c in current_or_next_cycles)
+                if has_cycle_year:
+                    fresh_date_found = True
         if not fresh_date_found:
             return False, "no verifiable fresh date"
 
@@ -420,7 +441,7 @@ def verify_notice_freshness(
         if not parsed_dates_list:
             is_official_cycle_portal = (
                 not is_news
-                and ("2026-27" in title or "2027" in title or "2027-28" in title)
+                and any(c in title for c in current_or_next_cycles)
                 and "portal" in title
             )
             if not is_official_cycle_portal:
@@ -621,7 +642,7 @@ def process_and_post_notice(notice: dict) -> int:
     is_news = bool(notice.get("is_fallback") or origin == "news")
     if is_news:
         # Every post whose source is news must go through 2-different-publisher corroboration
-        event_key = compute_event_key(state, event_type, canonical_iso_date)
+        event_key = compute_event_key(state, event_type, canonical_iso_date, title=title)
         candidate_item = {
             "notice": notice,
             "ai_result": ai_result,
@@ -658,7 +679,7 @@ def process_and_post_notice(notice: dict) -> int:
             pdf_url = ""
 
     # 12. Event-based Deduplication Key (Unified CENTRAL key for national events)
-    event_key = compute_event_key(state, event_type, canonical_iso_date)
+    event_key = compute_event_key(state, event_type, canonical_iso_date, title=title)
 
     # 13. Insert candidate into MongoDB with status PENDING
     candidate_doc = {
@@ -817,7 +838,8 @@ def process_corroborated_news_events() -> int:
                 )
 
                 if msg_id:
-                    mark_posted(event_key, rep["content_hash"], msg_id)
+                    for c in group:
+                        mark_posted(event_key, c["content_hash"], msg_id)
                     record_stat("accepted")
                     record_coverage(state, "accepted")
                     accepted_count += 1
@@ -836,8 +858,6 @@ def process_corroborated_news_events() -> int:
         else:
             found_str = ", ".join(sorted(domains)) if domains else "none"
             reason = f"News-only event rejected: requires major trusted publisher or corroboration from at least 2 different publisher domains (found {len(domains)}: {found_str})"
-            for c in group:
-                mark_rejected(c["content_hash"], state, c["title"], reason, event_type)
             record_stat("rejected", reason)
             record_coverage(state, "dropped_link")
             log_notice_decision(state, event_type, "REJECT", reason)

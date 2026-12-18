@@ -280,9 +280,9 @@ def _call_groq_stage_with_backoff(
                     logger.error(f"[AI_ERROR] Groq API call failed on '{model}' ({stage_name}, Attempt {attempt}/{max_retries}): {e}")
                     break
 
-        # If none works
-        logger.critical(f"[AI_FATAL] All configured models for {stage_name} failed (tried: {models}). Last error: {last_error}. Aborting run early with exit code 1.")
-        os._exit(1)
+        # If none works, fail-closed for this notice without aborting the rest of the pipeline
+        logger.error(f"[AI_ERROR] All configured models for {stage_name} failed (tried: {models}). Last error: {last_error}. Returning None (fail-closed for this notice).")
+        return None
 
 def _call_groq_with_backoff(client, model: str, messages: list, temperature: float = 0.0, max_retries: int = 3) -> Optional[str]:
     """Backwards-compatible single-model wrapper."""
